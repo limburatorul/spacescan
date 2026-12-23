@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Microsoft Store package. msix.ps1 fills ${...} and packs it with SpaceScan.exe (build.cmd first).
+     Every write stays virtualized except what Windows or the sister apps must read for real:
+     - %APPDATA%\ProtagonistLabs: SpaceScan's settings and the ecosystem card the other studio apps read;
+     - HKCU\Software\SpaceScan: ExePath, which File Labs reads to offer "Scan with SpaceScan";
+     - the three "Scan with SpaceScan" Explorer menu keys, only when the user turns the menu on in Settings.
+     Those values name the alias below, not the package folder, which is renamed with every version (ExePath).
+     The exclusions exist from Windows 11 on, hence MinVersion 10.0.22000.
+     allowElevation: "Restart as administrator", only when the user asks for it, for the fast MFT scan. -->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
+  xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+  xmlns:virtualization="http://schemas.microsoft.com/appx/manifest/virtualization/windows10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap uap3 desktop virtualization rescap">
+  <Identity Name="${IDENTITY}" Publisher="${PUBLISHER}" Version="${VERSION}" ProcessorArchitecture="x64" />
+  <Properties>
+    <DisplayName>${DISPLAY_NAME}</DisplayName>
+    <PublisherDisplayName>${PUBLISHER_DISPLAY}</PublisherDisplayName>
+    <Description>See what fills your disk.</Description>
+    <Logo>assets\StoreLogo.png</Logo>
+    <virtualization:FileSystemWriteVirtualization>
+      <virtualization:ExcludedDirectories>
+        <virtualization:ExcludedDirectory>$(KnownFolder:RoamingAppData)\ProtagonistLabs</virtualization:ExcludedDirectory>
+      </virtualization:ExcludedDirectories>
+    </virtualization:FileSystemWriteVirtualization>
+    <virtualization:RegistryWriteVirtualization>
+      <virtualization:ExcludedKeys>
+        <virtualization:ExcludedKey>HKEY_CURRENT_USER\Software\SpaceScan</virtualization:ExcludedKey>
+        <virtualization:ExcludedKey>HKEY_CURRENT_USER\Software\Classes\Directory\shell\SpaceScan</virtualization:ExcludedKey>
+        <virtualization:ExcludedKey>HKEY_CURRENT_USER\Software\Classes\Drive\shell\SpaceScan</virtualization:ExcludedKey>
+        <virtualization:ExcludedKey>HKEY_CURRENT_USER\Software\Classes\Directory\Background\shell\SpaceScan</virtualization:ExcludedKey>
+      </virtualization:ExcludedKeys>
+    </virtualization:RegistryWriteVirtualization>
+  </Properties>
+  <Resources>
+    <Resource Language="en-us" />
+  </Resources>
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.22000.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+  <Capabilities>
+    <Capability Name="internetClient" />
+    <rescap:Capability Name="runFullTrust" />
+    <rescap:Capability Name="unvirtualizedResources" />
+    <rescap:Capability Name="allowElevation" />
+  </Capabilities>
+  <Applications>
+    <Application Id="SpaceScan" Executable="SpaceScan.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements DisplayName="${DISPLAY_NAME}" Description="${DISPLAY_NAME}" BackgroundColor="transparent"
+        Square150x150Logo="assets\Square150x150Logo.png" Square44x44Logo="assets\Square44x44Logo.png">
+        <uap:DefaultTile Wide310x150Logo="assets\Wide310x150Logo.png" />
+      </uap:VisualElements>
+      <Extensions>
+        <!-- The path SpaceScan leaves in the registry and in its ecosystem card (ExePath). -->
+        <uap3:Extension Category="windows.appExecutionAlias" Executable="SpaceScan.exe" EntryPoint="Windows.FullTrustApplication">
+          <uap3:AppExecutionAlias>
+            <desktop:ExecutionAlias Alias="SpaceScan.exe" />
+          </uap3:AppExecutionAlias>
+        </uap3:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+</Package>

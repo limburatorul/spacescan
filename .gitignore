@@ -3,3 +3,4 @@ SpaceScan-crash.log
 dist/
 graft/
 *.scan
+store/

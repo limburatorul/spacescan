@@ -26,8 +26,8 @@ using WinForms = System.Windows.Forms;
 [assembly: System.Reflection.AssemblyProduct("SpaceScan")]
 [assembly: System.Reflection.AssemblyCompany("Protagonist Labs")]
 [assembly: System.Reflection.AssemblyCopyright("MIT licence")]
-[assembly: System.Reflection.AssemblyVersion("1.4.4")]
-[assembly: System.Reflection.AssemblyFileVersion("1.4.4")]
+[assembly: System.Reflection.AssemblyVersion("1.4.7")]
+[assembly: System.Reflection.AssemblyFileVersion("1.4.7")]
 
 // The folder the Protagonist Labs apps share on this PC (%APPDATA%\ProtagonistLabs): each app writes its card in
 // apps\, and what it offers the others in data\. SpaceScan writes its card, and reads Shelf's games, to name their
@@ -946,10 +946,25 @@ class MainUI
         }
     }
 
+    // The Microsoft Store package: the Store updates it, and the path it leaves for Explorer and the other apps is its
+    // alias, since the package folder is renamed with every version.
+    internal static readonly bool Store = Packaged();
+
+    static bool Packaged()
+    {
+        int length = 0;
+        try { return GetCurrentPackageFullName(ref length, null) != 15700; } // APPMODEL_ERROR_NO_PACKAGE
+        catch (EntryPointNotFoundException) { return false; } // Windows 7 has no packages
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    static extern int GetCurrentPackageFullName(ref int length, StringBuilder name);
+
     static string ExePath
     {
         get
         {
+            if (Store) return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Microsoft\WindowsApps\SpaceScan.exe");
             string exe = typeof(MainUI).Assembly.Location; // the exe itself, also when another process hosts us
             return string.IsNullOrEmpty(exe) ? Process.GetCurrentProcess().MainModule.FileName : exe;
         }
@@ -1016,8 +1031,13 @@ class MainUI
     void CheckForUpdates(bool manual)
     {
         if (checking) return;
-        checking = true;
         var text = Find<TextBlock>("updateText");
+        if (Store)
+        {
+            if (manual) text.Text = "SpaceScan " + Updater.Current + " — the Microsoft Store keeps it up to date";
+            return;
+        }
+        checking = true;
         if (manual) text.Text = "Checking…";
         ThreadPool.QueueUserWorkItem(delegate
         {
@@ -2080,7 +2100,8 @@ class MainUI
         // A bare path (Explorer's or File Labs' "Scan with SpaceScan") opens the window on it;
         // anything with options runs headless and writes files.
         // Before either reads a setting or the history: the data folder moves in with the other studio apps, once.
-        Ecosystem.Data = Ecosystem.MoveData(Path.Combine(Ecosystem.AppData, "SpaceScan"), Ecosystem.Data);
+        // Not in the Store copy: the website installer moves that data, and a move from inside the package would be virtualized.
+        if (!MainUI.Store) Ecosystem.Data = Ecosystem.MoveData(Path.Combine(Ecosystem.AppData, "SpaceScan"), Ecosystem.Data);
         if (args.Any(a => a.StartsWith("-"))) return Cli.Run(args);
         if (args.Length > 0) startPath = args[0];
         AppDomain.CurrentDomain.UnhandledException += (s, e) => ShowCrash(e.ExceptionObject);

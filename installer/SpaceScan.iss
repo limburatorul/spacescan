@@ -41,6 +41,11 @@ SetupIconFile=..\SpaceScan.ico
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
+; the build passes the "certum" sign tool when the certificate is there; Inno signs the installer and the uninstaller
+#ifdef Signed
+SignTool=certum
+SignedUninstaller=yes
+#endif
 
 [Languages]
 Name: "en"; MessagesFile: "compiler:Default.isl"
@@ -77,8 +82,9 @@ Root: HKCU; Subkey: "Software\Classes\Directory\Background\shell\SpaceScan\comma
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "Start SpaceScan"; Flags: nowait postinstall skipifsilent runasoriginaluser
-; an update from inside the app is silent: start the new version again, as the user, not elevated
-Filename: "{app}\{#AppExe}"; Flags: nowait runasoriginaluser; Check: WizardSilent
+; an update from inside the app or from Launchpad is silent: start the new version again, as the user, not elevated. Through
+; explorer.exe, because runasoriginaluser alone only works when Setup asked for UAC itself, and Launchpad's elevated copy doesn't.
+Filename: "{win}\explorer.exe"; Parameters: """{app}\{#AppExe}"""; Flags: nowait runasoriginaluser; Check: WizardSilent
 
 [Code]
 const
