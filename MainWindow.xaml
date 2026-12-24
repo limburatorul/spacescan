@@ -465,7 +465,7 @@
           <TextBlock Style="{StaticResource Eyebrow}" Text="INTEGRATION" Margin="0,16,0,0"/>
           <DockPanel Margin="0,10,0,0">
             <Button x:Name="shellBtn" DockPanel.Dock="Right" Style="{StaticResource Ghost}" Content="Add" Margin="10,0,0,0"/>
-            <TextBlock Text="Right-click menu in Explorer" VerticalAlignment="Center" TextWrapping="Wrap"/>
+            <TextBlock x:Name="shellText" Text="Right-click menu in Explorer" VerticalAlignment="Center" TextWrapping="Wrap"/>
           </DockPanel>
           <DockPanel Margin="0,10,0,0">
             <Button x:Name="fileLabsBtn" DockPanel.Dock="Right" Style="{StaticResource Ghost}" Content="Get it" Margin="10,0,0,0"/>

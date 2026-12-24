@@ -2,8 +2,9 @@
 <!-- The Microsoft Store package. msix.ps1 fills ${...} and packs it with SpaceScan.exe (build.cmd first).
      Every write stays virtualized except what Windows or the sister apps must read for real:
      - %APPDATA%\ProtagonistLabs: SpaceScan's settings and the ecosystem card the other studio apps read;
-     - HKCU\Software\SpaceScan: ExePath, which File Labs reads to offer "Scan with SpaceScan";
      - the three "Scan with SpaceScan" Explorer menu keys, only when the user turns the menu on in Settings.
+     HKCU\Software\SpaceScan (ExePath) stays virtualized, so it goes with the package: File Labs finds SpaceScan by its card.
+     Windows keeps the excluded places after an uninstall, and the Store description says so (Microsoft asked, 30.11).
      Those values name the alias below, not the package folder, which is renamed with every version (ExePath).
      The exclusions exist from Windows 11 on, hence MinVersion 10.0.22000.
      allowElevation: "Restart as administrator", only when the user asks for it, for the fast MFT scan. -->
@@ -28,7 +29,6 @@
     </virtualization:FileSystemWriteVirtualization>
     <virtualization:RegistryWriteVirtualization>
       <virtualization:ExcludedKeys>
-        <virtualization:ExcludedKey>HKEY_CURRENT_USER\Software\SpaceScan</virtualization:ExcludedKey>
         <virtualization:ExcludedKey>HKEY_CURRENT_USER\Software\Classes\Directory\shell\SpaceScan</virtualization:ExcludedKey>
         <virtualization:ExcludedKey>HKEY_CURRENT_USER\Software\Classes\Drive\shell\SpaceScan</virtualization:ExcludedKey>
         <virtualization:ExcludedKey>HKEY_CURRENT_USER\Software\Classes\Directory\Background\shell\SpaceScan</virtualization:ExcludedKey>

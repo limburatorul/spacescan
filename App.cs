@@ -26,8 +26,8 @@ using WinForms = System.Windows.Forms;
 [assembly: System.Reflection.AssemblyProduct("SpaceScan")]
 [assembly: System.Reflection.AssemblyCompany("Protagonist Labs")]
 [assembly: System.Reflection.AssemblyCopyright("MIT licence")]
-[assembly: System.Reflection.AssemblyVersion("1.4.7")]
-[assembly: System.Reflection.AssemblyFileVersion("1.4.7")]
+[assembly: System.Reflection.AssemblyVersion("1.4.8")]
+[assembly: System.Reflection.AssemblyFileVersion("1.4.8")]
 
 // The folder the Protagonist Labs apps share on this PC (%APPDATA%\ProtagonistLabs): each app writes its card in
 // apps\, and what it offers the others in data\. SpaceScan writes its card, and reads Shelf's games, to name their
@@ -999,9 +999,10 @@ class MainUI
         @"Software\Classes\Directory\Background\shell\SpaceScan"
     };
 
+    // The command, not the entry's own key: Windows makes that one, empty, when the Store copy starts (appx\AppxManifest.xml).
     static bool ShellMenuInstalled
     {
-        get { using (var k = Registry.CurrentUser.OpenSubKey(ShellKeys[0])) return k != null; }
+        get { using (var k = Registry.CurrentUser.OpenSubKey(ShellKeys[0] + @"\command")) return k != null; }
     }
 
     void SetShellMenu(bool on)
@@ -1094,6 +1095,7 @@ class MainUI
     void RefreshIntegration()
     {
         Find<Button>("shellBtn").Content = ShellMenuInstalled ? "Remove" : "Add";
+        if (Store) Find<TextBlock>("shellText").Text = "Right-click menu in Explorer. Remove it here before you uninstall SpaceScan: Windows would leave it behind";
         string exe = FileLabsExe;
         Find<TextBlock>("fileLabsText").Text = exe != null
             ? "File Labs is installed — the row menu can open a folder in it"

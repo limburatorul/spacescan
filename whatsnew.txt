@@ -1,6 +1,10 @@
 # What's new in SpaceScan, newest first. Built into the exe (build.cmd, WhatsNew.cs).
 # "## version | yyyy-MM-dd | title", then the release's lines: "**Heading**", "- point", or a plain paragraph.
 
+## 1.4.8 | 2026-12-24 | The Explorer menu waits for you
+- **The Microsoft Store copy leaves the Explorer menu alone** until you add it in Settings. It used to add "Scan with SpaceScan" by itself the first time it started.
+- Settings also reminds you, in that copy, to remove the menu before you uninstall.
+
 ## 1.4.7 | 2026-12-23 | Digitally signed
 - **SpaceScan is digitally signed now.** Windows names its publisher, Bogdan Tucu, instead of "Unknown publisher". Windows can still show "Windows protected your PC" for a while, until the new certificate has earned its trust: choose More info, then Run anyway.
 
