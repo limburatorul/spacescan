@@ -10,7 +10,6 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
-using FILETIME = System.Runtime.InteropServices.ComTypes.FILETIME;
 
 class Node
 {
@@ -29,7 +28,8 @@ class FileEntry
 {
     public Node Dir;
     public string Name;
-    public long Size;
+    public long Size;      // what it takes on the disk: less than Length when Windows keeps it compressed
+    public long Length;    // the duplicate finder's: two copies can take different room
     public long Modified;  // Windows file time, 0 when unknown
     public int ParentRec;  // MFT scan: parent record, resolved to Dir once the tree exists
     public bool Summary;   // "... N smaller files" row, not a real file
@@ -161,29 +161,17 @@ static class Exclude
 
 static class Scanner
 {
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    struct WIN32_FIND_DATAW
-    {
-        public uint dwFileAttributes;
-        public FILETIME ftCreationTime, ftLastAccessTime, ftLastWriteTime;
-        public uint nFileSizeHigh, nFileSizeLow, dwReserved0, dwReserved1;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string cFileName;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 14)] public string cAlternateFileName;
-    }
-
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool GetFileInformationByHandleEx(SafeFileHandle h, int infoClass, [Out] byte[] buf, int size);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    static extern IntPtr FindFirstFileExW(string name, int infoLevel, out WIN32_FIND_DATAW data, int searchOp, IntPtr filter, int flags);
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
-    static extern bool FindNextFileW(IntPtr h, out WIN32_FIND_DATAW data);
-    [DllImport("kernel32.dll")]
-    static extern bool FindClose(IntPtr h);
+    static extern uint GetCompressedFileSizeW(string name, out uint high);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
     static extern uint GetFileAttributesW(string name);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr sa, uint disposition, uint flags, IntPtr template);
 
     public const uint DIR = 0x10, REPARSE = 0x400;
-    const int ERROR_FILE_NOT_FOUND = 2;
+    const int ERROR_FILE_NOT_FOUND = 2, ERROR_NO_MORE_FILES = 18;
 
     public static volatile bool Cancel;
     public static long FilesSeen, Total; // Total > 0 only when progress is measurable (MFT)
@@ -206,24 +194,47 @@ static class Scanner
         return new FileStream(h, FileAccess.Read, 1 << 20);
     }
 
-    // Enumerates one directory. Returns false if it could not be opened (access denied etc).
-    public static bool Enum(string path, Action<string, uint, long, long> onEntry)
+    // Enumerates one directory: name, attributes, length, size on disk, last write. Returns false if it could not be
+    // opened (access denied etc). The listing itself says which files take less room than their length (compressed by
+    // Windows, by GameSqueeze, or sparse); only those few are asked for their size on disk, a call of its own.
+    public static bool Enum(string path, Action<string, uint, long, long, long> onEntry)
     {
-        WIN32_FIND_DATAW d;
-        IntPtr h = FindFirstFileExW(LongPath(path).TrimEnd('\\') + @"\*", 1 /*FindExInfoBasic*/, out d, 0, IntPtr.Zero, 2 /*LARGE_FETCH*/);
-        if (h == new IntPtr(-1)) return Marshal.GetLastWin32Error() == ERROR_FILE_NOT_FOUND;
-        try
+        using (var h = CreateFileW(LongPath(path).TrimEnd('\\') + "\\", 1 /*FILE_LIST_DIRECTORY*/, 7 /*share read|write|delete*/, IntPtr.Zero, 3 /*OPEN_EXISTING*/, 0x02000000 /*BACKUP_SEMANTICS*/, IntPtr.Zero))
         {
-            do
+            if (h.IsInvalid) return false;
+            bool local = Ecosystem.Local(path);
+            var b = new byte[64 * 1024];
+            while (!Cancel)
             {
-                if (Cancel) break;
-                if (d.cFileName == "." || d.cFileName == "..") continue;
-                onEntry(d.cFileName, d.dwFileAttributes, ((long)d.nFileSizeHigh << 32) | d.nFileSizeLow,
-                    ((long)d.ftLastWriteTime.dwHighDateTime << 32) | (uint)d.ftLastWriteTime.dwLowDateTime);
-            } while (FindNextFileW(h, out d));
+                if (!GetFileInformationByHandleEx(h, 14 /*FileFullDirectoryInfo*/, b, b.Length))
+                {
+                    int error = Marshal.GetLastWin32Error();
+                    return error == ERROR_NO_MORE_FILES || error == ERROR_FILE_NOT_FOUND;
+                }
+                for (int o = 0; !Cancel; )
+                {
+                    string name = Encoding.Unicode.GetString(b, o + 68, BitConverter.ToInt32(b, o + 60));
+                    if (name != "." && name != "..")
+                    {
+                        uint attr = BitConverter.ToUInt32(b, o + 56);
+                        long length = BitConverter.ToInt64(b, o + 40), size = length;
+                        if (local && (attr & DIR) == 0 && BitConverter.ToInt64(b, o + 48) < length) size = OnDisk(Join(path, name), length);
+                        onEntry(name, attr, length, size, BitConverter.ToInt64(b, o + 24));
+                    }
+                    int next = BitConverter.ToInt32(b, o);
+                    if (next == 0) break;
+                    o += next;
+                }
+            }
+            return true;
         }
-        finally { FindClose(h); }
-        return true;
+    }
+
+    static long OnDisk(string path, long length)
+    {
+        uint high, low = GetCompressedFileSizeW(LongPath(path), out high);
+        if (low == 0xFFFFFFFF && Marshal.GetLastWin32Error() != 0) return length;
+        return Math.Min(length, ((long)high << 32) | low);
     }
 
     // Classic walk, used for subfolders, network shares, non-NTFS, or when MFT access is denied.
@@ -231,7 +242,7 @@ static class Scanner
     public static void Scan(Node n, string path)
     {
         Current = path;
-        bool ok = Enum(path, (name, attr, size, modified) =>
+        bool ok = Enum(path, (name, attr, length, size, modified) =>
         {
             if ((attr & DIR) != 0)
             {
@@ -250,7 +261,7 @@ static class Scanner
                 n.Files++;
                 FilesSeen++;
                 if (CollectExt) Stats.AddExt(Stats.ExtOf(name), size, 1);
-                if (Stats.WantsTop(size)) Stats.AddTop(new FileEntry { Dir = n, Name = name, Size = size, Modified = modified });
+                if (Stats.WantsTop(size)) Stats.AddTop(new FileEntry { Dir = n, Name = name, Size = size, Length = length, Modified = modified });
             }
         });
         if (!ok) { n.Denied = true; DeniedCount++; }
@@ -273,7 +284,8 @@ class Mft
 
     const uint FSCTL_GET_NTFS_VOLUME_DATA = 0x00090064;
     const int RootRecord = 5, FirstUserRecord = 16;
-    const byte InUse = 1, IsDir = 2, GoodName = 4, Excluded = 8;
+    const byte InUse = 1, IsDir = 2, GoodName = 4, Excluded = 8, Packed = 16;
+    const string PackedStream = "WofCompressedData"; // where Windows keeps a file GameSqueeze (or compact /exe) compressed
 
     int recSize;
     long count;
@@ -284,6 +296,9 @@ class Mft
     readonly List<KeyValuePair<long, string>> excludeCandidates = new List<KeyValuePair<long, string>>();
     Query query;              // set => this pass collects matches instead of scan statistics
     List<FileEntry> matches;
+    // Files whose size is in another record (many pieces), known only once the whole table has been read.
+    readonly List<KeyValuePair<long, FileEntry>> late = new List<KeyValuePair<long, FileEntry>>();
+    readonly Dictionary<long, long> lateLength = new Dictionary<long, long>();
     readonly Dictionary<string, int> extIndex = new Dictionary<string, int>();
     readonly List<string> extNames = new List<string> { Stats.NoExt };
 
@@ -375,8 +390,22 @@ class Mft
                     Scanner.FilesSeen = rec;
                 }
             }
+            foreach (var l in late)
+            {
+                l.Value.Size = size[l.Key];
+                long length;
+                if (l.Value.Length < 0) l.Value.Length = lateLength.TryGetValue(l.Key, out length) ? length : l.Value.Size;
+                Offer(l.Value);
+            }
             return BuildTree(root);
         }
+    }
+
+    // A file for the largest files, or for the search.
+    void Offer(FileEntry f)
+    {
+        if (query == null) { if (Stats.WantsTop(f.Size)) Stats.AddTop(f); }
+        else if (matches.Count < query.Max && query.MatchesMeta(f.Size, f.Modified) && query.MatchesName(f.Name)) matches.Add(f);
     }
 
     // The $MFT's own map. On a heavily fragmented MFT the $DATA runs don't fit in record 0: an
@@ -504,8 +533,7 @@ class Mft
         if (baseRef == 0) flags[idx] |= (byte)(InUse | ((recFlags & 2) != 0 ? IsDir : 0));
 
         int nameV = -1;
-        long modified = 0;
-        bool sizeHere = false;
+        long modified = 0, length = -1;
         int end = o + recSize;
         for (int a = o + BitConverter.ToUInt16(b, o + 0x14); a + 8 <= end; )
         {
@@ -535,25 +563,32 @@ class Mft
                     if (!dir && query == null) extId[idx] = ExtId(b, v);
                 }
             }
-            else if (type == 0x80 && b[a + 9] == 0) // unnamed $DATA (alternate streams ignored)
+            else if (type == 0x80 && (resident || BitConverter.ToInt64(b, a + 0x10) == 0)) // $DATA; the first extent holds the sizes
             {
-                if (resident) { size[idx] = BitConverter.ToUInt32(b, a + 0x10); sizeHere = true; }
-                else if (BitConverter.ToInt64(b, a + 0x10) == 0) { size[idx] = BitConverter.ToInt64(b, a + 0x30); sizeHere = true; } // first extent holds real size
+                long real = resident ? BitConverter.ToUInt32(b, a + 0x10) : BitConverter.ToInt64(b, a + 0x30);
+                if (b[a + 9] == 0)
+                {
+                    length = real;
+                    if (baseRef != 0) lateLength[idx] = real;
+                    // compressed or sparse: the clusters it really has. A packed file's own stream is an empty shell.
+                    if (!resident && (BitConverter.ToUInt16(b, a + 0x0C) & 0x8001) != 0) real = Math.Min(real, BitConverter.ToInt64(b, a + 0x40));
+                    if ((flags[idx] & Packed) == 0) size[idx] = real;
+                }
+                else if (b[a + 9] == PackedStream.Length && Encoding.Unicode.GetString(b, a + BitConverter.ToUInt16(b, a + 0x0A), PackedStream.Length * 2) == PackedStream)
+                {
+                    size[idx] = real;
+                    flags[idx] |= Packed;
+                }
             }
             a += len;
         }
 
-        if (baseRef != 0 || (recFlags & 2) != 0 || rec < FirstUserRecord || nameV < 0 || !sizeHere) return;
-        if (query == null)
-        {
-            if (Stats.WantsTop(size[idx]))
-                Stats.AddTop(new FileEntry { ParentRec = parent[idx], Name = NameOf(b, nameV), Size = size[idx], Modified = modified });
-        }
-        else if (matches.Count < query.Max && query.MatchesMeta(size[idx], modified))
-        {
-            string name = NameOf(b, nameV);
-            if (query.MatchesName(name)) matches.Add(new FileEntry { ParentRec = parent[idx], Name = name, Size = size[idx], Modified = modified });
-        }
+        if (baseRef != 0 || (recFlags & 2) != 0 || rec < FirstUserRecord || nameV < 0) return;
+        bool elsewhere = length < 0 || (length > 0 && size[idx] == 0);
+        // most files stop here, before their name is made into a string
+        if (!elsewhere && (query == null ? !Stats.WantsTop(size[idx]) : !query.MatchesMeta(size[idx], modified))) return;
+        var f = new FileEntry { ParentRec = parent[idx], Name = NameOf(b, nameV), Size = size[idx], Length = length, Modified = modified };
+        if (elsewhere) late.Add(new KeyValuePair<long, FileEntry>(idx, f)); else Offer(f);
     }
 
     static string NameOf(byte[] b, int v) { return Encoding.Unicode.GetString(b, v + 0x42, b[v + 0x40] * 2); }
@@ -637,10 +672,10 @@ static class Finder
         if (Scanner.Cancel || res.Count >= q.Max) return;
         Scanner.Current = n.FullPath;
         Scanner.FilesSeen++;
-        Scanner.Enum(n.FullPath, (name, attr, size, modified) =>
+        Scanner.Enum(n.FullPath, (name, attr, length, size, modified) =>
         {
             if ((attr & Scanner.DIR) == 0 && res.Count < q.Max && q.MatchesMeta(size, modified) && q.MatchesName(name))
-                res.Add(new FileEntry { Dir = n, Name = name, Size = size, Modified = modified });
+                res.Add(new FileEntry { Dir = n, Name = name, Size = size, Length = length, Modified = modified });
         });
         foreach (var c in n.Dirs) Walk(c, q, res);
     }
@@ -655,21 +690,21 @@ static class Dupes
     public static List<List<FileEntry>> Find(List<FileEntry> files, Action<long, long> progress)
     {
         var result = new List<List<FileEntry>>();
-        var bySize = files.Where(f => f.Size > 0).GroupBy(f => f.Size).Where(g => g.Count() > 1).ToList();
-        long total = bySize.Sum(g => g.Sum(f => Math.Min(f.Size, Head) + (g.Key > Head ? f.Size : 0))), done = 0;
+        var bySize = files.Where(f => f.Length > 0).GroupBy(f => f.Length).Where(g => g.Count() > 1).ToList();
+        long total = bySize.Sum(g => g.Sum(f => Math.Min(f.Length, Head) + (g.Key > Head ? f.Length : 0))), done = 0;
         foreach (var g in bySize)
         {
             if (Scanner.Cancel) break;
             foreach (var head in g.GroupBy(f => Hash(f, Head)))
             {
-                done += head.Sum(f => Math.Min(f.Size, Head));
+                done += head.Sum(f => Math.Min(f.Length, Head));
                 if (head.Key == null || head.Count() < 2) { progress(done, total); continue; }
                 if (g.Key <= Head) result.Add(head.ToList());
                 else
                 {
                     foreach (var full in head.GroupBy(f => Hash(f, long.MaxValue)))
                         if (full.Key != null && full.Count() > 1) result.Add(full.ToList());
-                    done += head.Sum(f => f.Size);
+                    done += head.Sum(f => f.Length);
                 }
                 progress(done, total);
             }
@@ -686,7 +721,7 @@ static class Dupes
             using (var s = Scanner.OpenRead(f.FullPath))
             using (var md5 = MD5.Create())
             {
-                if (max >= f.Size) return Convert.ToBase64String(md5.ComputeHash(s));
+                if (max >= f.Length) return Convert.ToBase64String(md5.ComputeHash(s));
                 var buf = new byte[max];
                 int read = s.Read(buf, 0, buf.Length);
                 return Convert.ToBase64String(md5.ComputeHash(buf, 0, read));

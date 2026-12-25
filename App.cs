@@ -26,8 +26,8 @@ using WinForms = System.Windows.Forms;
 [assembly: System.Reflection.AssemblyProduct("SpaceScan")]
 [assembly: System.Reflection.AssemblyCompany("Protagonist Labs")]
 [assembly: System.Reflection.AssemblyCopyright("MIT licence")]
-[assembly: System.Reflection.AssemblyVersion("1.4.8")]
-[assembly: System.Reflection.AssemblyFileVersion("1.4.8")]
+[assembly: System.Reflection.AssemblyVersion("1.4.9")]
+[assembly: System.Reflection.AssemblyFileVersion("1.4.9")]
 
 // The folder the Protagonist Labs apps share on this PC (%APPDATA%\ProtagonistLabs): each app writes its card in
 // apps\, and what it offers the others in data\. SpaceScan writes its card, and reads Shelf's games, to name their
@@ -190,10 +190,56 @@ static class Ecosystem
         return "backed up " + (days <= 0 ? "today" : days == 1 ? "yesterday" : days + " days ago");
     }
 
+    // A game GameSqueeze measured, from its data\gamesqueeze.games.json: whether it is compressed, and what compressing would free.
+    internal class SqueezeGame { public bool Compressed; public long Saves; }
+
+    static Dictionary<string, SqueezeGame> squeeze = new Dictionary<string, SqueezeGame>(StringComparer.OrdinalIgnoreCase);
+
+    internal static SqueezeGame SqueezeAt(Node n)
+    {
+        if (DateTime.UtcNow - gamesRead > TimeSpan.FromMinutes(2)) LoadGames();
+        SqueezeGame g;
+        return n != null && squeeze.Count > 0 && squeeze.TryGetValue(n.FullPath.TrimEnd('\\'), out g) ? g : null;
+    }
+
+    static void LoadSqueeze()
+    {
+        var found = new Dictionary<string, SqueezeGame>(StringComparer.OrdinalIgnoreCase);
+        object list = null;
+        var data = Exe("gamesqueeze") != null ? Read(Path.Combine(Path.Combine(Folder, "data"), "gamesqueeze.games.json")) : null;
+        if (data != null) data.TryGetValue("games", out list);
+        foreach (var g in ((list as object[]) ?? new object[0]).OfType<Dictionary<string, object>>())
+        {
+            string dir = (Str(g, "path") ?? "").TrimEnd('\\');
+            if (dir.Length < 4 || !Local(dir)) continue;
+            object compressed;
+            long size = Bytes(g, "size"), estimate = Bytes(g, "estimate");
+            bool done = g.TryGetValue("compressed", out compressed) && Equals(compressed, true);
+            found[dir] = new SqueezeGame { Compressed = done, Saves = !done && estimate > 0 && estimate < size ? size - estimate : 0 };
+        }
+        squeeze = found;
+    }
+
+    // A whole number of bytes: the reader gives an int or a long, by its size. -1 for anything else.
+    static long Bytes(Dictionary<string, object> o, string key)
+    {
+        object v;
+        return !o.TryGetValue(key, out v) ? -1 : v is int ? (int)v : v is long ? (long)v : -1;
+    }
+
+    // GameSqueeze's "open-game" command for a game it or Shelf knows, as { exe, arguments }: it opens with the game
+    // selected, and compressing (or undoing it) is a click there. Null without GameSqueeze.
+    internal static string[] SqueezeCommand(Node n)
+    {
+        string exe = GameAt(n) != null || SqueezeAt(n) != null ? Exe("gamesqueeze") : null;
+        return exe == null ? null : new[] { exe, "--game \"" + n.FullPath.TrimEnd('\\') + "\"" };
+    }
+
     static void LoadGames()
     {
         gamesRead = DateTime.UtcNow;
         LoadBackups();
+        LoadSqueeze();
         var found = new Dictionary<string, Game>(StringComparer.OrdinalIgnoreCase);
         object list = null;
         var data = Exe("shelf") != null ? Read(Path.Combine(Path.Combine(Folder, "data"), "shelf.games.json")) : null;
@@ -396,8 +442,17 @@ public class Row : INotifyPropertyChanged
     public Thickness Indent { get { return new Thickness(Level * 18, 0, 0, 0); } }
     public string IconData { get { return Node != null ? FolderIcon : File.Summary ? "M0,0" : FileIcon; } }
     public Brush IconBrush { get { return Node != null ? Brand.Accent : Brand.Dimmer; } }
-    public string DisplayName { get { return Node != null ? Node.Name + (Node.Denied ? "   (access denied)" : "") + GameLabel + BackupLabel : File.Name; } }
+    public string DisplayName { get { return Node != null ? Node.Name + (Node.Denied ? "   (access denied)" : "") + GameLabel + SqueezeLabel + BackupLabel : File.Name; } }
     string GameLabel { get { var g = Ecosystem.GameAt(Node); return g == null ? "" : string.Equals(g.Name, Node.Name, StringComparison.OrdinalIgnoreCase) ? "   · in Shelf" : "   · " + g.Name + " in Shelf"; } }
+    // GameSqueeze: a game it compressed, or what it could free
+    string SqueezeLabel
+    {
+        get
+        {
+            var g = Ecosystem.SqueezeAt(Node);
+            return g == null ? "" : g.Compressed ? "   · compressed" : g.Saves > 0 ? "   · about " + Brand.Fmt(g.Saves) + " less if compressed" : "";
+        }
+    }
     // Backup Labs: the folder its backups fill, or a folder it backs up
     string BackupLabel
     {
@@ -775,6 +830,7 @@ class MainUI
         foundList.ContextMenu = menu;
         dupList.ContextMenu = menu;
         var shelfItem = menu.Items.OfType<MenuItem>().First(i => (string)i.Tag == "shelfmove");
+        var squeezeItem = menu.Items.OfType<MenuItem>().First(i => (string)i.Tag == "gamesqueeze");
         var backupItem = menu.Items.OfType<MenuItem>().First(i => (string)i.Tag == "backuplabs");
         var backupJobItem = menu.Items.OfType<MenuItem>().First(i => (string)i.Tag == "backuplabsjob");
         ContextMenuEventHandler opening = (s, e) =>
@@ -783,6 +839,10 @@ class MainUI
             if (tags.Count == 0) { e.Handled = true; return; }
             foreach (var item in menu.Items.OfType<MenuItem>()) item.IsEnabled = !busy;
             shelfItem.Visibility = tags.Count == 1 && Ecosystem.MoveCommand(tags[0] as Node) != null ? Visibility.Visible : Visibility.Collapsed;
+            var game = tags.Count == 1 ? tags[0] as Node : null;
+            squeezeItem.Visibility = Ecosystem.SqueezeCommand(game) != null ? Visibility.Visible : Visibility.Collapsed;
+            var squeezed = Ecosystem.SqueezeAt(game);
+            squeezeItem.Header = squeezed != null && squeezed.Compressed ? "Show in GameSqueeze" : "Compress with GameSqueeze";
             // Backup Labs, when it's here: a folder or file it doesn't back up yet can be; one it knows opens its job
             var node = tags.Count == 1 ? tags[0] as Node : null;
             var job = node != null ? Ecosystem.BackupsAt(node) ?? Ecosystem.BackedUpAt(node) : null;
@@ -1117,6 +1177,11 @@ class MainUI
         line.Inlines.Add(QuietLink("Shelf", shelf ?? "https://protagonistlabs.app/shelf/?" + utm));
         line.Inlines.Add(shelf != null ? " · names its games' folders here, and moves a game to another drive from the row menu"
                                        : " · would name its games' folders here and move a game for you");
+        string gameSqueeze = Ecosystem.Exe("gamesqueeze");
+        line = WorksWithLine(panel);
+        line.Inlines.Add(QuietLink("GameSqueeze", gameSqueeze ?? "https://protagonistlabs.app/gamesqueeze/?" + utm));
+        line.Inlines.Add(gameSqueeze != null ? " · says here which games are compressed and what the others could save, and opens a game from the row menu"
+                                             : " · would compress a game from the row menu, so it takes less room and still starts as before");
         string backupLabs = Ecosystem.Exe("backuplabs");
         line = WorksWithLine(panel);
         line.Inlines.Add(QuietLink("Backup Labs", backupLabs ?? "https://protagonistlabs.app/backuplabs/?" + utm));
@@ -1156,6 +1221,17 @@ class MainUI
     void MoveWithShelf(object tag)
     {
         var command = Ecosystem.MoveCommand(tag as Node);
+        if (command == null) return;
+        try { Process.Start(new ProcessStartInfo(command[0], command[1])); }
+        catch (Exception ex) { Error(ex.Message); }
+        Ecosystem.Forget();
+    }
+
+    // Its sizes are read again at the next lookup, so the label follows once GameSqueeze is done; the folder's own size
+    // follows a rescan.
+    void OpenInGameSqueeze(object tag)
+    {
+        var command = Ecosystem.SqueezeCommand(tag as Node);
         if (command == null) return;
         try { Process.Start(new ProcessStartInfo(command[0], command[1])); }
         catch (Exception ex) { Error(ex.Message); }
@@ -1664,7 +1740,7 @@ class MainUI
         var items = n.Dirs.Select(c => new Row { Node = c, Level = r.Level + 1 }).ToList();
 
         var files = new List<FileEntry>();
-        Scanner.Enum(n.FullPath, (name, attr, size, modified) => { if ((attr & Scanner.DIR) == 0) files.Add(new FileEntry { Dir = n, Name = name, Size = size, Modified = modified }); });
+        Scanner.Enum(n.FullPath, (name, attr, length, size, modified) => { if ((attr & Scanner.DIR) == 0) files.Add(new FileEntry { Dir = n, Name = name, Size = size, Length = length, Modified = modified }); });
         files.Sort((a, b) => b.Size.CompareTo(a.Size));
         items.AddRange(files.Take(MaxFilesShown).Select(f => new Row { File = f, Level = r.Level + 1 }));
         items.Sort((a, b) => (b.Node != null ? b.Node.Size : b.File.Size).CompareTo(a.Node != null ? a.Node.Size : a.File.Size));
@@ -1776,6 +1852,7 @@ class MainUI
             case "explorer": ShowInExplorer(first); break;
             case "filelabs": OpenInFileLabs(first); break;
             case "shelfmove": MoveWithShelf(first); break;
+            case "gamesqueeze": OpenInGameSqueeze(first); break;
             case "backuplabs": BackUpWithBackupLabs(first); break;
             case "backuplabsjob": ShowInBackupLabs(first); break;
             case "copypath": CopyPath(tags); break;

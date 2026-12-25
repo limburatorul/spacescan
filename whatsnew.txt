@@ -1,6 +1,10 @@
 # What's new in SpaceScan, newest first. Built into the exe (build.cmd, WhatsNew.cs).
 # "## version | yyyy-MM-dd | title", then the release's lines: "**Heading**", "- point", or a plain paragraph.
 
+## 1.4.9 | 2026-12-25 | What files really take on the disk
+- **Compressed files count for the room they take.** Windows can keep a file compressed: it does so with some of its own, and so do GameSqueeze and compact. SpaceScan used to count their full length. A folder like that is smaller now than in a scan saved before, though nothing was deleted from it.
+- **Works with GameSqueeze**, my app that compresses installed games. With it on the same PC, a game's folder says whether it is compressed, or about how much compressing it would save, and its menu has **Compress with GameSqueeze**. Without it, nothing is added.
+
 ## 1.4.8 | 2026-12-24 | The Explorer menu waits for you
 - **The Microsoft Store copy leaves the Explorer menu alone** until you add it in Settings. It used to add "Scan with SpaceScan" by itself the first time it started.
 - Settings also reminds you, in that copy, to remove the menu before you uninstall.

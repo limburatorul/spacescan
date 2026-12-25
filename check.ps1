@@ -41,6 +41,21 @@ $groups = $asm.GetType('Dupes').GetMethod('Find').Invoke($null, [object[]]@($hit
 "Duplicates: $($groups.Count) group(s), $($groups[0].Count) copies of $($groups[0][0].Name)"
 if ($groups.Count -ne 1 -or $groups[0].Count -ne 2 -or $groups[0][0].Size -ne 5000) { throw 'DUPES MISMATCH' } else { 'DUPES OK' }
 
+# Size on disk: a file Windows keeps compressed (as GameSqueeze does) counts for the room it takes, and is still a
+# duplicate of its uncompressed copy.
+$packed = "$root-packed"; [IO.Directory]::CreateDirectory($packed) | Out-Null
+$text = [Text.Encoding]::ASCII.GetBytes('SpaceScan ' * 100000)
+[IO.File]::WriteAllBytes("$packed\plain.dat", $text); [IO.File]::WriteAllBytes("$packed\packed.dat", $text)
+compact /c /exe:lzx "$packed\packed.dat" | Out-Null
+$pn = [Activator]::CreateInstance($asm.GetType('Node')); $pn.Name = $packed
+$asm.GetType('Scanner').GetMethod('Scan').Invoke($null, [object[]]@($pn, $packed)) | Out-Null
+$found = $asm.GetType('Finder').GetMethod('Run').Invoke($null, [object[]]@($pn, $all))
+$one = $found | Where-Object Name -eq 'packed.dat'
+$twins = $asm.GetType('Dupes').GetMethod('Find').Invoke($null, [object[]]@($found, [Action[long, long]] { }))
+"Compressed: $($one.Length) bytes long, $($one.Size) on disk; folder $($pn.Size); $($twins.Count) duplicate group"
+if ($one.Length -ne 1000000 -or $one.Size -gt 100000 -or $one.Size -lt 1 -or $pn.Size -ne 1000000 + $one.Size -or $twins.Count -ne 1) { throw 'SIZE ON DISK MISMATCH' } else { 'SIZE ON DISK OK' }
+Remove-Item -LiteralPath $packed -Recurse
+
 # Exclusions: a name rule drops the files, a path rule drops a whole subtree.
 $exclude = $asm.GetType('Exclude')
 function Scan-Fresh { $n = [Activator]::CreateInstance($asm.GetType('Node')); $n.Name = $root
@@ -146,6 +161,21 @@ $uncExe = & $cardMove '\\host\share\Shelf.exe'; $devExe = & $cardMove "\\?\$PSSc
 $batExe = & $cardMove "$root\Shelf.bat"; $relExe = & $cardMove 'SpaceScan.exe'; $goneExe = & $cardMove "$root\gone\Shelf.exe"
 [IO.File]::WriteAllText("$ecoDir\apps\shelf.json", $shelfCard, $utf8)
 $back = & $move "$root\Mover"
+# GameSqueeze: its sizes and its command, only while it is installed, for a game it or Shelf knows; odd entries are "not there".
+$squeezeOf = { param($path, $method) $n = [Activator]::CreateInstance($asm.GetType('Node')); $n.Name = $path
+    $eco.GetMethod('Forget', [Reflection.BindingFlags]'Static,NonPublic').Invoke($null, $null) | Out-Null
+    $eco.GetMethod($method, [Reflection.BindingFlags]'Static,NonPublic').Invoke($null, [object[]]@($n)) }
+[IO.File]::WriteAllText("$ecoDir\data\gamesqueeze.games.json", '{"schema":1,"games":[{"path":"' + $jroot + '\\Done","size":9000000000,"onDisk":5000000000,"compressed":true,"estimate":null},' +
+    '{"path":"' + $jroot + '\\Could","size":9000000000,"onDisk":9000000000,"compressed":false,"estimate":6000000000},{"path":"' + $jroot + '\\Odd","size":"9","compressed":"true","estimate":-4},' +
+    '{"path":"\\\\host\\share\\Game","size":9,"estimate":1},{"path":"D:\\","size":9,"estimate":1},7,null]}', $utf8)
+$without = @("$root\Done", "$root\Mover") | Where-Object { & $squeezeOf $_ 'SqueezeCommand' }
+[IO.File]::WriteAllText("$ecoDir\apps\gamesqueeze.json", '{"schema":1,"paid":true,"edition":"trial","exe":' + $self + '}', $utf8)
+$done = & $squeezeOf "$root\Done" 'SqueezeAt'; $could = & $squeezeOf "$root\could" 'SqueezeAt'; $oddGame = & $squeezeOf "$root\Odd" 'SqueezeAt'
+$squeezeCmd = & $squeezeOf "$root\Done" 'SqueezeCommand'; $viaShelf = & $squeezeOf "$root\Mover" 'SqueezeCommand'
+$notGames = @("$root\Other", '\\host\share\Game', 'D:\') | Where-Object { & $squeezeOf $_ 'SqueezeCommand' }
+"GameSqueeze: without it=$(@($without).Count); Done compressed=$($done.Compressed); Could saves $($could.Saves); Odd $($oddGame.Compressed)/$($oddGame.Saves); $($squeezeCmd[1]); a game only Shelf knows=$($null -ne $viaShelf); others=$(@($notGames).Count)"
+if ($without -or -not $done.Compressed -or $could.Compressed -or $could.Saves -ne 3000000000 -or $oddGame.Compressed -or $oddGame.Saves -ne 0 -or $squeezeCmd[1] -ne "--game `"$root\Done`"" -or -not $viaShelf -or $notGames) { throw 'GAMESQUEEZE MISMATCH' } else { 'GAMESQUEEZE OK' }
+
 "Move refused: schema 2=$($null -eq $schema2), 16 MB file=$($null -eq $huge); Shelf's card exe on \\host=$($null -eq $uncExe), \\?\=$($null -eq $devExe), .bat=$($null -eq $batExe), relative=$($null -eq $relExe), gone=$($null -eq $goneExe); good card again=$($null -ne $back)"
 if ($schema2 -or $huge -or $uncExe -or $devExe -or $batExe -or $relExe -or $goneExe -or -not $back) { throw 'MOVE INPUT MISMATCH' } else { 'MOVE INPUT OK' }
 
