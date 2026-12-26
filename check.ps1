@@ -225,6 +225,38 @@ $nothing = $newer.Invoke($null, $null)
 "Update check fails: offline=$offline 403=$limited 502=$busy garbage=$garbage; nothing newer=$($nothing -eq $null)"
 if (-not ($offline -and $limited -and $busy -and $garbage) -or $nothing -ne $null) { throw 'UPDATE CHECK MISMATCH' } else { 'UPDATE CHECK OK' }
 
+# The installer downloads by itself and waits: verified, reused, never kept or run when it differs. Nothing is installed here.
+$flags = [Reflection.BindingFlags]'Static,NonPublic'
+$folder = $upd.GetField('Folder', $flags); $folder.SetValue($null, "$root\updates")
+$download = $upd.GetMethod('Download', $flags); $install = $upd.GetMethod('Install', $flags)
+$bytes = [Text.Encoding]::UTF8.GetBytes('the new setup')
+$sha = -join ([Security.Cryptography.SHA256]::Create().ComputeHash($bytes) | ForEach-Object { $_.ToString('x2') })
+function Rel($url) { $r = [Activator]::CreateInstance($asm.GetType('Updater+Release'))
+    foreach ($p in @{ Version = [Version]'9.9.9'; Url = $url; Size = [long]$bytes.Length; Sha256 = $sha }.GetEnumerator()) { $r.GetType().GetField($p.Key).SetValue($r, $p.Value) }
+    $r }
+function Get($r) { try { $download.Invoke($null, [object[]]@($r)) } catch { $null } }
+$target = "$root\updates\SpaceScan-9.9.9-setup.exe"
+[IO.Directory]::CreateDirectory("$root\updates") | Out-Null
+[IO.File]::WriteAllText("$root\updates\SpaceScan-9.9.8-setup.exe", 'old')
+$failed = $null -eq (Get (Rel 'http://127.0.0.1:9/')) -and -not (Test-Path $target)
+$wrong = $null -eq (Get (Rel (Serve 200 'the new setuP'))) -and -not (Test-Path $target) -and -not (Test-Path "$target.part")
+$got = (Get (Rel (Serve 200 'the new setup'))) -eq $target -and (Test-Path $target) -and -not (Test-Path "$root\updates\SpaceScan-9.9.8-setup.exe")
+$reused = (Get (Rel 'http://127.0.0.1:9/')) -eq $target
+[IO.File]::WriteAllText($target, 'somebody else''s')
+$refused = -not $install.Invoke($null, [object[]]@((Rel 'x'), $null)) -and -not (Test-Path $target)
+"Update download: failed=$failed wrong-checksum=$wrong downloaded=$got reused=$reused changed-file-not-run=$refused"
+if (-not ($failed -and $wrong -and $got -and $reused -and $refused)) { throw 'UPDATE DOWNLOAD MISMATCH' } else { 'UPDATE DOWNLOAD OK' }
+
+# The waiting version: the whole bar, one line after Later, whole again for a newer one. Nothing floats.
+$offered = [Activator]::CreateInstance($asm.GetType('Offered'), $true)
+$offered.Found('v9.9.9', $false); $whole = -not $offered.Folded
+$offered.Folded = $true
+$offered.Found('v9.9.9', $false); $later = $offered.Folded
+$offered.Found('v9.9.10', $false); $newer2 = -not $offered.Folded
+$floating = $asm.GetType('Notice')
+"Update bar: shown-whole=$whole later-stays-folded=$later newer-whole=$newer2 floating-notice=$($null -ne $floating)"
+if (-not ($whole -and $later -and $newer2) -or $floating) { throw 'UPDATE BAR MISMATCH' } else { 'UPDATE BAR OK' }
+
 # 1.4.0: the data folder moves into %APPDATA%\ProtagonistLabs\SpaceScan once, by a rename, never into a folder that
 # holds data; a file held open leaves it for the next start. Synthetic folders only (MoveData takes both paths).
 $moveData = { param($old, $new) $eco.GetMethod('MoveData', [Reflection.BindingFlags]'Static,NonPublic').Invoke($null, [object[]]@($old, $new)) }

@@ -26,8 +26,8 @@ using WinForms = System.Windows.Forms;
 [assembly: System.Reflection.AssemblyProduct("SpaceScan")]
 [assembly: System.Reflection.AssemblyCompany("Protagonist Labs")]
 [assembly: System.Reflection.AssemblyCopyright("MIT licence")]
-[assembly: System.Reflection.AssemblyVersion("1.4.9")]
-[assembly: System.Reflection.AssemblyFileVersion("1.4.9")]
+[assembly: System.Reflection.AssemblyVersion("1.4.10")]
+[assembly: System.Reflection.AssemblyFileVersion("1.4.10")]
 
 // The folder the Protagonist Labs apps share on this PC (%APPDATA%\ProtagonistLabs): each app writes its card in
 // apps\, and what it offers the others in data\. SpaceScan writes its card, and reads Shelf's games, to name their
@@ -320,13 +320,13 @@ static class Ecosystem
 }
 
 // Self-update, the way Sysoptimizer does it: GitHub's latest release, its *setup.exe checked against the size and
-// SHA-256 GitHub published for it, then the installer started elevated (UAC), which closes SpaceScan, installs
-// silently and starts it again.
+// SHA-256 GitHub published for it. It is downloaded by itself and waits in %TEMP%; when the user presses Install it
+// is checked again and started (UAC), which closes SpaceScan, installs silently and starts it again.
 static class Updater
 {
     const string Repo = "limburatorul/spacescan";
 
-    internal class Release { public Version Version; public string Tag, Url, Sha256; public long Size; }
+    internal class Release { public Version Version; public string Tag, Url, Sha256, Notes; public long Size; }
 
     internal static Version Current { get { var v = typeof(Updater).Assembly.GetName().Version; return new Version(v.Major, v.Minor, v.Build); } }
 
@@ -350,6 +350,7 @@ static class Updater
         Dictionary<string, object> root;
         using (var web = new System.Net.WebClient())
         {
+            web.Encoding = Encoding.UTF8;
             web.Headers[System.Net.HttpRequestHeader.UserAgent] = "SpaceScan";
             root = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(web.DownloadString(Feed));
         }
@@ -364,41 +365,176 @@ static class Updater
         object d;
         string digest = asset.TryGetValue("digest", out d) ? d as string : null;
         if (digest == null || !digest.StartsWith("sha256:")) return null; // nothing to check it against: never run
-        return new Release { Version = version, Tag = tag, Url = (string)asset["browser_download_url"], Size = Convert.ToInt64(asset["size"]), Sha256 = digest.Substring(7) };
+        object body; root.TryGetValue("body", out body);
+        return new Release { Notes = FirstLine(body as string), Version = version, Tag = tag, Url = (string)asset["browser_download_url"], Size = Convert.ToInt64(asset["size"]), Sha256 = digest.Substring(7) };
     }
 
-    /// <summary>Downloads the installer to %TEMP% and returns its path; a copy that differs from what GitHub published is deleted.</summary>
+    /// <summary>Where downloaded installers wait. Not under %APPDATA%: Backup Labs backs that up.</summary>
+    internal static string Folder = Path.Combine(Path.GetTempPath(), "ProtagonistLabs", "SpaceScan");
+
+    static string SetupPath(Release release) { return Path.Combine(Folder, "SpaceScan-" + release.Version + "-setup.exe"); }
+
+    // The size catches a cut-off download, the checksum everything else: this file is about to run as an installer.
+    static bool Matches(Stream file, Release release)
+    {
+        if (file.Length != release.Size) return false;
+        using (var sha = new System.Security.Cryptography.SHA256Managed())
+            return BitConverter.ToString(sha.ComputeHash(file)).Replace("-", "").Equals(release.Sha256, StringComparison.OrdinalIgnoreCase);
+    }
+
+    static bool Verified(string path, Release release)
+    {
+        if (!File.Exists(path)) return false;
+        using (var file = File.OpenRead(path)) return Matches(file, release);
+    }
+
+    static void TryDelete(string path)
+    {
+        try { File.Delete(path); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+    }
+
+    /// <summary>The installer of this release, downloaded unless a verified copy is already waiting. It is written as
+    /// .part and renamed only when size and SHA-256 are right; a copy that differs is deleted. Setups of other versions go.</summary>
     internal static string Download(Release release)
     {
-        string path = Path.Combine(Path.GetTempPath(), "SpaceScan-" + release.Version + "-setup.exe");
+        Directory.CreateDirectory(Folder);
+        string path = SetupPath(release), part = path + ".part";
+        foreach (var other in Directory.GetFiles(Folder, "SpaceScan-*"))
+            if (!string.Equals(other, path, StringComparison.OrdinalIgnoreCase)) TryDelete(other);
+        if (Verified(path, release)) return path;
         using (var web = new System.Net.WebClient())
         {
             web.Headers[System.Net.HttpRequestHeader.UserAgent] = "SpaceScan";
-            web.DownloadFile(release.Url, path);
+            web.DownloadFile(release.Url, part);
         }
-        // The size catches a cut-off download, the checksum everything else: this file is about to run as an installer.
-        string hash = null;
-        if (new FileInfo(path).Length == release.Size)
-            using (var sha = new System.Security.Cryptography.SHA256Managed())
-            using (var file = File.OpenRead(path))
-                hash = BitConverter.ToString(sha.ComputeHash(file)).Replace("-", "");
-        if (hash == null || !hash.Equals(release.Sha256, StringComparison.OrdinalIgnoreCase))
+        if (!Verified(part, release))
         {
-            File.Delete(path);
+            TryDelete(part);
             throw new IOException("The download doesn't match what GitHub published for it, so it was deleted and not run.");
         }
+        TryDelete(path);
+        File.Move(part, path);
         return path;
     }
 
-    /// <summary>Starts the installer through the shell, elevated: SpaceScan installs per machine since 1.4.0. The
-    /// installer stops this process and starts the new version when it is done (its [Run] entry for a silent install);
-    /// the caller closes right after. Throws Win32Exception when the user says no to UAC: nothing changed then.</summary>
-    internal static void Install(string installer)
+    /// <summary>Checks the waiting installer once more, keeps it open so nobody can swap it, and starts it through the
+    /// shell. False when it is gone or changed: it is deleted and nothing runs. The installer stops this process and
+    /// starts the new version when it is done (its [Run] entry for a silent install). When it ends and this process is
+    /// still here, nothing was installed (a "No" to UAC, or it gave up): <paramref name="ended"/> runs, on another thread.</summary>
+    internal static bool Install(Release release, Action ended)
     {
-        // Not Verb = "runas": started elevated, Setup has no un-elevated user to go back to, and its runasoriginaluser restart
-        // brought the app back as administrator (26.10.2026: File Labs, whose pipe then refused every hand-off). Setup asks for
-        // elevation itself (PrivilegesRequired=admin, asInvoker manifest) and restarts the app as the user.
-        Process.Start(new ProcessStartInfo(installer, "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART") { UseShellExecute = true });
+        string path = SetupPath(release);
+        FileStream file = null;
+        try
+        {
+            file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (Matches(file, release))
+            {
+                // Not Verb = "runas": started elevated, Setup has no un-elevated user to go back to, and its runasoriginaluser restart
+                // brought the app back as administrator (26.10.2026: File Labs, whose pipe then refused every hand-off). Setup asks for
+                // elevation itself (PrivilegesRequired=admin, asInvoker manifest) and restarts the app as the user.
+                var setup = Process.Start(new ProcessStartInfo(path, "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART") { UseShellExecute = true });
+                var held = file; // until the setup ends: it starts itself again as administrator, from this same file
+                file = null;
+                setup.Exited += delegate { held.Dispose(); ended(); };
+                setup.EnableRaisingEvents = true;
+                return true;
+            }
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        finally { if (file != null) file.Dispose(); }
+        TryDelete(path);
+        return false;
+    }
+
+    /// <summary>The first line of the release notes that says something, without its Markdown.</summary>
+    internal static string FirstLine(string body)
+    {
+        var line = (body ?? "").Split('\n').Select(l => l.Trim().TrimStart('-', ' '))
+            .FirstOrDefault(l => l.Length > 0 && !l.StartsWith("#") && !l.Contains("sha256:")) ?? "";
+        line = System.Text.RegularExpressions.Regex.Replace(line, @"\[([^\]]*)\]\([^)]*\)", "$1").Replace("**", "").Replace("`", "");
+        return line.Length > 180 ? line.Substring(0, line.LastIndexOf(' ', 180)) + "…" : line;
+    }
+}
+
+// A question or a message in SpaceScan's own look, in place of Windows' message box.
+static class Dialog
+{
+    /// <summary>True for <paramref name="yes"/>. Esc and closing mean no. With <paramref name="danger"/>, Enter is the safe answer.</summary>
+    internal static bool Show(Window owner, string title, string text, string yes = "OK", bool cancel = false, bool danger = false)
+    {
+        var window = Build(owner, title, text, yes, cancel, danger);
+        if (owner.IsLoaded) window.Owner = owner;
+        return window.ShowDialog() == true;
+    }
+
+    internal static Window Build(Window owner, string title, string text, string yes, bool cancel, bool danger)
+    {
+        var window = new Window
+        {
+            Title = "SpaceScan", Width = 520, SizeToContent = SizeToContent.Height, ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner, Background = Brand.Make("#10141d"), Foreground = Brand.Text,
+            FontFamily = owner.FontFamily, FontSize = 13.5, UseLayoutRounding = true
+        };
+        window.Resources[typeof(System.Windows.Controls.Primitives.ScrollBar)] = owner.Resources[typeof(System.Windows.Controls.Primitives.ScrollBar)];
+        window.SourceInitialized += delegate
+        {
+            var h = new WindowInteropHelper(window).Handle;
+            MainUI.Dwm(h, 20, 1);
+            MainUI.Dwm(h, 35, 0x001D1410); // the caption in the window's own #10141d (0x00BBGGRR)
+        };
+        var ok = Button(owner, yes, cancel && danger ? "Ghost" : "Primary");
+        ok.Click += delegate { window.DialogResult = true; };
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 20, 0, 0) };
+        buttons.Children.Add(ok);
+        var safe = ok;
+        if (cancel)
+        {
+            var no = Button(owner, "Cancel", danger ? "Primary" : "Ghost");
+            no.IsCancel = true;
+            buttons.Children.Add(no);
+            if (danger) { safe = no; ok.Foreground = Brand.Pink; }
+        }
+        else ok.IsCancel = true;
+        safe.IsDefault = true;
+        var body = new StackPanel { Margin = new Thickness(24, 18, 24, 20) };
+        body.Children.Add(new TextBlock { Text = title, FontSize = 18, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 10) });
+        body.Children.Add(new ScrollViewer
+        {
+            MaxHeight = 340, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false,
+            Content = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, Foreground = Brand.Dim }
+        });
+        body.Children.Add(buttons);
+        window.Content = body;
+        window.Loaded += delegate { safe.Focus(); };
+        return window;
+    }
+
+    internal static Button Button(Window owner, string text, string style)
+    {
+        var b = new Button { Content = text, Style = (Style)owner.FindResource(style) };
+        // the pill styles draw no focus ring of their own
+        var edge = style == "Ghost" ? (Brush)owner.FindResource("EdgeBright") : (Brush)owner.FindResource("Accent");
+        b.GotKeyboardFocus += delegate { b.BorderBrush = Brand.Text; };
+        b.LostKeyboardFocus += delegate { b.BorderBrush = edge; };
+        return b;
+    }
+}
+
+// SpaceScan's one notification: a card above the taskbar that never takes the focus, waits while a full-screen game
+// or a presentation runs, stays while the pointer is on it and leaves after 20 seconds.
+// The waiting version as the window shows it: a whole bar, one line after Later, whole again for a newer version
+// or when asked by hand. Nothing floats.
+class Offered
+{
+    public string Tag;
+    public bool Folded;
+
+    public void Found(string tag, bool asked)
+    {
+        if (asked || tag != Tag) Folded = false;
+        Tag = tag;
     }
 }
 
@@ -407,7 +543,7 @@ static class Brand
     public static readonly Brush Text = Make("#e8eef6"), Dim = Make("#8a97aa"), Dimmer = Make("#5d6879");
     public static readonly Brush Accent = Make("#4c8dff"), Pink = Make("#ff5c8a"), Ground = Make("#0a0d13");
 
-    static Brush Make(string hex)
+    internal static Brush Make(string hex)
     {
         var b = (SolidColorBrush)new BrushConverter().ConvertFromString(hex);
         b.Freeze();
@@ -780,7 +916,10 @@ class MainUI
         updates.Tick += delegate { updates.Interval = TimeSpan.FromHours(1); CheckForUpdates(false); };
         updates.Start();
         Find<TextBlock>("updateText").Text = "SpaceScan " + Updater.Current;
-        Find<Button>("updateBtn").Click += delegate { CheckForUpdates(true); };
+        Find<Button>("updateBtn").Click += delegate { if (waiting != null) InstallUpdate(); else CheckForUpdates(true); };
+        Find<Button>("updateGo").Click += delegate { InstallUpdate(); };
+        Find<Button>("updateLine").Click += delegate { InstallUpdate(); };
+        Find<Button>("updateLater").Click += delegate { UpdateLater(); };
         Find<Button>("whatsNewBtn").Click += delegate { excludePopup.IsOpen = false; WhatsNew.Open(Window); };
         var pizzaBtn = Find<Button>("pizzaBtn");
         pizzaBtn.Click += delegate { Process.Start(new ProcessStartInfo("https://buymeacoffee.com/protagonistlabs") { UseShellExecute = true }); };
@@ -953,7 +1092,7 @@ class MainUI
 
     internal static int Dwm(IntPtr h, int attr, int value) { return DwmSetWindowAttribute(h, attr, ref value, 4); }
 
-    void Error(string msg) { MessageBox.Show(Window, msg, "SpaceScan", MessageBoxButton.OK, MessageBoxImage.Error); }
+    void Error(string msg) { Dialog.Show(Window, "Something went wrong", msg); }
 
     void SetView(int v)
     {
@@ -1086,9 +1225,11 @@ class MainUI
         }
     }
 
-    string dismissedTag; // the release the user said No to: not asked again this session, unless they check by hand
+    Updater.Release waiting; // downloaded, checked, not installed yet
+    readonly Offered offered = new Offered();
     bool checking;
 
+    // A newer release is downloaded without a question; the user first hears of it when it is ready to install.
     void CheckForUpdates(bool manual)
     {
         if (checking) return;
@@ -1104,52 +1245,92 @@ class MainUI
         {
             Updater.Release release = null;
             bool failed = false;
+            string error = null;
             try { release = Updater.Newer(); }
             catch (Exception ex)
             {
                 if (!Updater.Failed(ex)) throw;
                 failed = true; // the automatic check stays quiet and tries again next hour
             }
-            Window.Dispatcher.BeginInvoke((Action)delegate
+            if (release != null)
             {
-                checking = false;
-                text.Text = manual && failed ? Updater.CheckFailed
-                    : "SpaceScan " + Updater.Current + (manual && release == null ? " — no update found" : "");
-                if (release == null || (!manual && release.Tag == dismissedTag)) return;
-                if (MessageBox.Show(Window, "SpaceScan " + release.Version + " is out (you have " + Updater.Current + ").\n\nInstall it now? Windows will ask for permission, then SpaceScan closes, updates and opens again.",
-                        "SpaceScan update", MessageBoxButton.YesNo, MessageBoxImage.Information) != MessageBoxResult.Yes)
+                if (manual) Window.Dispatcher.BeginInvoke((Action)delegate { status.Text = text.Text = "Downloading SpaceScan " + release.Version + "…"; });
+                try { Updater.Download(release); }
+                catch (Exception ex)
                 {
-                    dismissedTag = release.Tag;
-                    return;
+                    if (!(ex is System.Net.WebException || ex is IOException || ex is UnauthorizedAccessException)) throw;
+                    error = ex.Message;
                 }
-                Install(release);
-            });
-        });
-    }
-
-    void Install(Updater.Release release)
-    {
-        checking = true; // no second check while this one downloads
-        status.Text = "Downloading SpaceScan " + release.Version + "…";
-        ThreadPool.QueueUserWorkItem(delegate
-        {
-            string installer = null, error = null;
-            try { installer = Updater.Download(release); }
-            catch (Exception ex)
-            {
-                if (!(ex is System.Net.WebException || ex is IOException || ex is UnauthorizedAccessException)) throw;
-                error = ex.Message;
             }
             Window.Dispatcher.BeginInvoke((Action)delegate
             {
                 checking = false;
-                status.Text = "";
-                if (error != null) { Error("The update couldn't be installed: " + error); return; }
-                try { Updater.Install(installer); }
-                catch (Win32Exception) { status.Text = "Update not installed."; return; } // "No" on the UAC prompt: this version goes on
-                Window.Close();
+                if (manual && release != null) status.Text = "";
+                text.Text = manual && failed ? Updater.CheckFailed
+                    : "SpaceScan " + Updater.Current + (manual && release == null ? " — no update found" : "");
+                if (release == null) return;
+                if (error == null) Offer(release, manual);
+                else if (manual) Error("The update couldn't be downloaded: " + error);
             });
         });
+    }
+
+    // The verified installer is on disk: the bar at the bottom says so and the settings keep offering it.
+    void Offer(Updater.Release release, bool asked)
+    {
+        waiting = release;
+        Find<Button>("updateBtn").Content = "Install version " + release.Version;
+        Find<TextBlock>("updateText").Text = "SpaceScan " + release.Version + " is ready to install";
+        offered.Found(release.Tag, asked);
+        if (!asked && File.Exists(LaterFile) && File.ReadAllText(LaterFile) == release.Tag) offered.Folded = true; // Later, before a restart
+        ShowUpdate("Version " + release.Version + " is ready", release.Notes, true);
+    }
+
+    static string LaterFile { get { return Path.Combine(Updater.Folder, "later.txt"); } }
+
+    void UpdateLater()
+    {
+        offered.Folded = true;
+        ShowUpdate("", "", true);
+        try { File.WriteAllText(LaterFile, waiting.Tag); }
+        catch (Exception ex) { if (!(ex is IOException || ex is UnauthorizedAccessException)) throw; } // only forgotten at the next start
+    }
+
+    void ShowUpdate(string title, string notes, bool buttons)
+    {
+        Find<TextBlock>("updateTitle").Text = title;
+        Find<TextBlock>("updateNotes").Text = notes;
+        Find<TextBlock>("updateNotes").Visibility = notes.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        Find<StackPanel>("updateButtons").Visibility = buttons ? Visibility.Visible : Visibility.Collapsed;
+        Find<Border>("updateBar").Visibility = offered.Folded ? Visibility.Collapsed : Visibility.Visible;
+        var line = Find<Button>("updateLine");
+        if (waiting != null) line.Content = "Install version " + waiting.Version;
+        line.Visibility = offered.Folded ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    void NotInstalled(string why, bool retry)
+    {
+        offered.Folded = false;
+        ShowUpdate("Update not installed", why, retry);
+    }
+
+    bool installing;
+
+    void InstallUpdate()
+    {
+        if (waiting == null || installing) return;
+        try
+        {
+            installing = Updater.Install(waiting, delegate { Window.Dispatcher.BeginInvoke((Action)delegate { installing = false; status.Text = ""; NotInstalled("Setup did not finish. You can try again.", true); }); });
+            if (installing) { status.Text = "Installing SpaceScan " + waiting.Version + "\u2026"; return; } // it closes this window itself
+        }
+        catch (Win32Exception) { NotInstalled("Windows did not start the setup. You can try again.", true); return; }
+        // the file was changed on the disk: deleted, not run, fetched again
+        NotInstalled("The downloaded file could not be used. SpaceScan is fetching it again.", false);
+        waiting = null;
+        offered.Tag = null;
+        Find<Button>("updateBtn").Content = "Check for updates";
+        CheckForUpdates(false);
     }
 
     void RefreshIntegration()
@@ -1930,11 +2111,11 @@ class MainUI
         long size = items.Sum(t => t is Node ? ((Node)t).Size : ((FileEntry)t).Size);
         // One item to the Recycle Bin: the shell asks. Otherwise we ask once for the whole selection.
         bool ask = permanent || items.Count > 1;
-        if (ask && MessageBox.Show(Window, string.Format("{0} {1:N0} item(s), {2}?\n\n{3}{4}",
-                permanent ? "PERMANENTLY delete" : "Move to the Recycle Bin:", items.Count, Brand.Fmt(size),
-                string.Join("\n", items.Take(10).Select(PathOf)) + (items.Count > 10 ? "\n…" : ""),
-                permanent ? "\n\nThis can't be undone." : ""),
-                permanent ? "Delete permanently" : "Delete", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+        if (ask && !Dialog.Show(Window, permanent ? "Delete permanently?" : "Move to the Recycle Bin?",
+                string.Format("{0:N0} item(s), {1}\n\n{2}{3}", items.Count, Brand.Fmt(size),
+                    string.Join("\n", items.Take(10).Select(PathOf)) + (items.Count > 10 ? "\n…" : ""),
+                    permanent ? "\n\nThis can't be undone." : ""),
+                permanent ? "Delete" : "Move", true, true))
             return;
         var uiOption = ask ? UIOption.OnlyErrorDialogs : UIOption.AllDialogs;
         var recycle = permanent ? RecycleOption.DeletePermanently : RecycleOption.SendToRecycleBin;

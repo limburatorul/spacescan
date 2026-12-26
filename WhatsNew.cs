@@ -86,6 +86,9 @@ class WhatsNew
             Background = Brand.Ground, Foreground = Brand.Text, FontFamily = new FontFamily("Segoe UI"), FontSize = 13.5, UseLayoutRounding = true,
         };
         window.SourceInitialized += delegate { MainUI.Dwm(new System.Windows.Interop.WindowInteropHelper(window).Handle, 20, 1); }; // dark title bar
+        // the window's own scroll bars and tooltips, as in the main window
+        foreach (var type in new[] { typeof(System.Windows.Controls.Primitives.ScrollBar), typeof(ToolTip) })
+            window.Resources[type] = owner.Resources[type];
         window.PreviewKeyDown += (s, e) =>
         {
             if (e.Key == Key.Escape) window.Close();

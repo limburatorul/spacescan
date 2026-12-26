@@ -143,8 +143,22 @@
       </Setter>
     </Style>
 
+    <!-- Tooltips and the text boxes' menu, so neither is Windows' own. -->
+    <Style TargetType="ToolTip">
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ToolTip">
+            <Border Background="#10141d" BorderBrush="#262b36" BorderThickness="1" CornerRadius="8" Padding="10,7" MaxWidth="340">
+              <TextBlock Text="{TemplateBinding Content}" Foreground="#e8eef6" FontSize="12.5" TextWrapping="Wrap"/>
+            </Border>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
     <!-- Form field: dark inset, edge-bright border, accent border on focus. -->
     <Style x:Key="Field" TargetType="TextBox">
+      <Setter Property="ContextMenu" Value="{DynamicResource EditMenu}"/>
       <Setter Property="Foreground" Value="{StaticResource Text}"/>
       <Setter Property="CaretBrush" Value="{StaticResource Text}"/>
       <Setter Property="SelectionBrush" Value="{StaticResource Accent}"/>
@@ -304,6 +318,19 @@
         </Setter.Value>
       </Setter>
     </Style>
+    <ContextMenu x:Key="EditMenu" Foreground="#e8eef6" FontSize="13" HasDropShadow="False">
+      <ContextMenu.Template>
+        <ControlTemplate TargetType="ContextMenu">
+          <Border Background="#10141d" BorderBrush="#262b36" BorderThickness="1" CornerRadius="12" Padding="5">
+            <ItemsPresenter/>
+          </Border>
+        </ControlTemplate>
+      </ContextMenu.Template>
+      <MenuItem Style="{StaticResource MI}" Header="Cut" Command="ApplicationCommands.Cut"/>
+      <MenuItem Style="{StaticResource MI}" Header="Copy" Command="ApplicationCommands.Copy"/>
+      <MenuItem Style="{StaticResource MI}" Header="Paste" Command="ApplicationCommands.Paste"/>
+      <MenuItem Style="{StaticResource MI}" Header="Select all" Command="ApplicationCommands.SelectAll"/>
+    </ContextMenu>
     <ContextMenu x:Key="RowMenu" Foreground="#e8eef6" FontSize="13" HasDropShadow="False">
       <ContextMenu.Template>
         <ControlTemplate TargetType="ContextMenu">
@@ -466,7 +493,7 @@
           <TextBlock Style="{StaticResource Eyebrow}" Text="INTEGRATION" Margin="0,16,0,0"/>
           <DockPanel Margin="0,10,0,0">
             <Button x:Name="shellBtn" DockPanel.Dock="Right" Style="{StaticResource Ghost}" Content="Add" Margin="10,0,0,0"/>
-            <TextBlock x:Name="shellText" Text="Right-click menu in Explorer" VerticalAlignment="Center" TextWrapping="Wrap"/>
+            <TextBlock x:Name="shellText" Text="Right-click menu in Explorer" VerticalAlignment="Center" TextWrapping="Wrap" Foreground="{StaticResource Text}"/>
           </DockPanel>
           <DockPanel Margin="0,10,0,0">
             <Button x:Name="fileLabsBtn" DockPanel.Dock="Right" Style="{StaticResource Ghost}" Content="Get it" Margin="10,0,0,0"/>
@@ -487,7 +514,7 @@
 
     <Grid x:Name="shell" Margin="18,0,18,10">
       <Grid.RowDefinitions>
-        <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/>
+        <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
       </Grid.RowDefinitions>
 
       <DockPanel Height="56" Margin="0,0,138,0">
@@ -678,9 +705,25 @@
         <DockPanel Margin="2,8,2,0" LastChildFill="True">
           <Button x:Name="elevateBtn" DockPanel.Dock="Right" Style="{StaticResource Ghost}" Content="Restart as administrator"
                   Visibility="Collapsed" Height="26" Padding="14,0" FontSize="12"/>
+          <Button x:Name="updateLine" DockPanel.Dock="Right" Style="{StaticResource Ghost}" Visibility="Collapsed" Height="26" Padding="14,0" FontSize="12"/>
           <TextBlock x:Name="status" VerticalAlignment="Center" Foreground="{StaticResource Dim}" FontSize="12.5" TextTrimming="CharacterEllipsis"/>
         </DockPanel>
       </Grid>
+
+      <!-- a downloaded update: a small bar at the bottom edge; after Later, the updateLine button above -->
+      <Border x:Name="updateBar" Grid.Row="4" Visibility="Collapsed" Margin="0,10,0,0" Padding="14,10" CornerRadius="12"
+              Background="{StaticResource Panel}" BorderBrush="{StaticResource Edge}" BorderThickness="1">
+        <DockPanel>
+          <StackPanel x:Name="updateButtons" DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
+            <Button x:Name="updateGo" Style="{StaticResource Primary}" Content="Install and restart" Margin="0"/>
+            <Button x:Name="updateLater" Style="{StaticResource Ghost}" Content="Later" Margin="10,0,0,0"/>
+          </StackPanel>
+          <StackPanel VerticalAlignment="Center">
+            <TextBlock x:Name="updateTitle" FontWeight="SemiBold" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+            <TextBlock x:Name="updateNotes" Foreground="{StaticResource Dim}" FontSize="12.5" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" MaxHeight="36"/>
+          </StackPanel>
+        </DockPanel>
+      </Border>
     </Grid>
   </Grid>
 </Window>
