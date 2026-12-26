@@ -84,9 +84,54 @@ Root: HKCU; Subkey: "Software\Classes\Directory\Background\shell\SpaceScan\comma
 Filename: "{app}\{#AppExe}"; Description: "Start SpaceScan"; Flags: nowait postinstall skipifsilent runasoriginaluser
 ; an update from inside the app or from Launchpad is silent: start the new version again, as the user, not elevated. Through
 ; explorer.exe, because runasoriginaluser alone only works when Setup asked for UAC itself, and Launchpad's elevated copy doesn't.
-Filename: "{win}\explorer.exe"; Parameters: """{app}\{#AppExe}"""; Flags: nowait runasoriginaluser; Check: WizardSilent
+Filename: "{win}\explorer.exe"; Parameters: """{app}\{#AppExe}"""; Flags: nowait runasoriginaluser; Check: ComesBack
 
 [Code]
+{ How the app was before Setup closed it, so that a silent install (the app's own update, or Launchpad's) leaves it the same
+  way: an open app opens again, a closed one stays closed. }
+function FindWindowExW(Parent, After: HWND; ClassName, Title: Cardinal): HWND; external 'FindWindowExW@user32.dll stdcall';
+function IsWindowVisible(Wnd: HWND): BOOL; external 'IsWindowVisible@user32.dll stdcall';
+function GetWindowTextLengthW(Wnd: HWND): Integer; external 'GetWindowTextLengthW@user32.dll stdcall';
+function GetWindowLongW(Wnd: HWND; Index: Integer): Longint; external 'GetWindowLongW@user32.dll stdcall';
+function GetWindowThreadProcessId(Wnd: HWND; var ProcessId: Cardinal): Cardinal; external 'GetWindowThreadProcessId@user32.dll stdcall';
+function OpenProcess(Access: Cardinal; Inherit: BOOL; ProcessId: Cardinal): THandle; external 'OpenProcess@kernel32.dll stdcall';
+function QueryFullProcessImageNameW(Process: THandle; Flags: Cardinal; Name: String; var Size: Cardinal): BOOL; external 'QueryFullProcessImageNameW@kernel32.dll stdcall';
+function CloseHandle(Handle: THandle): BOOL; external 'CloseHandle@kernel32.dll stdcall';
+
+var
+  WasOpen: Boolean;
+
+procedure NoteWindows(Exe: String);
+var
+  Wnd: HWND;
+  ProcessId, Size: Cardinal;
+  Process: THandle;
+  Name: String;
+begin
+  Wnd := FindWindowExW(0, 0, 0, 0);
+  while Wnd <> 0 do
+  begin
+    ProcessId := 0;
+    GetWindowThreadProcessId(Wnd, ProcessId);
+    Process := OpenProcess($1000, False, ProcessId);  { PROCESS_QUERY_LIMITED_INFORMATION }
+    if Process <> 0 then
+    begin
+      Size := 1024;
+      Name := StringOfChar(' ', Size);
+      if QueryFullProcessImageNameW(Process, 0, Name, Size) then if CompareText(ExtractFileName(Copy(Name, 1, Size)), Exe) = 0 then
+        { on the screen or minimized, with a title, and not a tool window; a headless run (SpaceScan's command line) has none }
+        if IsWindowVisible(Wnd) then if (GetWindowTextLengthW(Wnd) > 0) and ((GetWindowLongW(Wnd, -20) and $80) = 0) then WasOpen := True;
+      CloseHandle(Process);
+    end;
+    Wnd := FindWindowExW(0, Wnd, 0, 0);
+  end;
+end;
+
+function ComesBack(): Boolean;
+begin
+  Result := WizardSilent and WasOpen;
+end;
+
 const
   OldKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{5B7F3C21-9D4A-4E86-B0C7-2A9E6F1D8B53}_is1';
 
@@ -164,6 +209,7 @@ end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
+  NoteWindows('{#AppExe}');
   StopApp();
   MoveData();
   Result := '';
@@ -196,7 +242,7 @@ procedure StartAgain();
 var
   ResultCode: Integer;
 begin
-  if UpdateBegun and not UpdateIsIn and FileExists(ExpandConstant('{app}\{#AppExe}')) then
+  if UpdateBegun and WasOpen and not UpdateIsIn and FileExists(ExpandConstant('{app}\{#AppExe}')) then
   begin
     ExecAsOriginalUser(ExpandConstant('{win}\explorer.exe'), '"' + ExpandConstant('{app}\{#AppExe}') + '"', '', SW_SHOWNORMAL, ewNoWait, ResultCode);
   end;
